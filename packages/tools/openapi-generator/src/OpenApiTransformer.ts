@@ -1,7 +1,7 @@
 import * as Layer from "effect/Layer"
 import * as Predicate from "effect/Predicate"
 import * as ServiceMap from "effect/ServiceMap"
-import type { ParsedOperation } from "./ParsedOperation.ts"
+import { hasRequiredOptions, type ParsedOperation } from "./ParsedOperation.ts"
 import * as Utils from "./Utils.ts"
 
 export class OpenApiTransformer extends ServiceMap.Service<
@@ -35,7 +35,33 @@ const computeImportRequirements = (operations: ReadonlyArray<ParsedOperation>): 
 const requiresStreaming = (requirements: ImportRequirements): boolean =>
   requirements.eventStream || requirements.octetStream
 
+const buildOptionsFields = (
+  operation: ParsedOperation,
+  typeFormatter: (schemaName: string, optional: boolean) => string
+): Array<string> => {
+  const options: Array<string> = []
+  if (operation.queryParams) {
+    const key = `readonly queryParams${operation.queryParamsOptional ? "?" : ""}`
+    const type = typeFormatter(operation.queryParams, operation.queryParamsOptional)
+    options.push(`${key}: ${type}`)
+  }
+  if (operation.headersSchema) {
+    const key = `readonly headers${operation.headersSchemaOptional ? "?" : ""}`
+    const type = typeFormatter(operation.headersSchema, operation.headersSchemaOptional)
+    options.push(`${key}: ${type}`)
+  }
+  if (operation.payload) {
+    const key = `readonly body`
+    const type = typeFormatter(operation.payload, false)
+    options.push(`${key}: ${type}`)
+  }
+  return options
+}
+
 export const makeTransformerSchema = () => {
+  const schemaTypeFormatter = (schemaName: string, optional: boolean): string =>
+    `typeof ${schemaName}.Encoded${optional ? " | undefined" : ""}`
+
   const operationsToInterface = (
     _importName: string,
     name: string,
@@ -65,22 +91,10 @@ ${clientErrorSource(name)}`
       Utils.spreadElementsInto(operation.pathIds.map((id) => `${id}: string`), args)
     }
 
-    const options: Array<string> = []
-    if (operation.params) {
-      const key = `readonly params${operation.paramsOptional ? "?" : ""}`
-      const type = `typeof ${operation.params}.Encoded${operation.paramsOptional ? " | undefined" : ""}`
-      options.push(`${key}: ${type}`)
-    }
-    if (operation.payload) {
-      const key = `readonly payload`
-      const type = `typeof ${operation.payload}.Encoded`
-      options.push(`${key}: ${type}`)
-    }
+    const options = buildOptionsFields(operation, schemaTypeFormatter)
     options.push("readonly config?: Config | undefined")
 
-    // If all options are optional, the argument itself should be optional
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions) {
+    if (hasRequiredOptions(operation)) {
       args.push(`options: { ${options.join("; ")} }`)
     } else {
       args.push(`options: { ${options.join("; ")} } | undefined`)
@@ -116,18 +130,9 @@ ${clientErrorSource(name)}`
       Utils.spreadElementsInto(operation.pathIds.map((id) => `${id}: string`), args)
     }
 
-    const options: Array<string> = []
-    if (operation.params) {
-      const key = `readonly params${operation.paramsOptional ? "?" : ""}`
-      const type = `typeof ${operation.params}.Encoded${operation.paramsOptional ? " | undefined" : ""}`
-      options.push(`${key}: ${type}`)
-    }
-    if (operation.payload) {
-      options.push(`readonly payload: typeof ${operation.payload}.Encoded`)
-    }
+    const options = buildOptionsFields(operation, schemaTypeFormatter)
 
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions) {
+    if (hasRequiredOptions(operation)) {
       args.push(`options: { ${options.join("; ")} }`)
     } else if (options.length > 0) {
       args.push(`options: { ${options.join("; ")} } | undefined`)
@@ -147,18 +152,9 @@ ${clientErrorSource(name)}`
       Utils.spreadElementsInto(operation.pathIds.map((id) => `${id}: string`), args)
     }
 
-    const options: Array<string> = []
-    if (operation.params) {
-      const key = `readonly params${operation.paramsOptional ? "?" : ""}`
-      const type = `typeof ${operation.params}.Encoded${operation.paramsOptional ? " | undefined" : ""}`
-      options.push(`${key}: ${type}`)
-    }
-    if (operation.payload) {
-      options.push(`readonly payload: typeof ${operation.payload}.Encoded`)
-    }
+    const options = buildOptionsFields(operation, schemaTypeFormatter)
 
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions) {
+    if (hasRequiredOptions(operation)) {
       args.push(`options: { ${options.join("; ")} }`)
     } else if (options.length > 0) {
       args.push(`options: { ${options.join("; ")} } | undefined`)
@@ -249,8 +245,8 @@ export const make = (
 
     const pipeline: Array<string> = []
 
-    if (operation.params) {
-      const paramsAccessor = resolveParamsAccessor(operation, "options", "params")
+    if (operation.queryParams) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "queryParams", operation.queryParamsOptional)
 
       if (operation.urlParams.length > 0) {
         const props = operation.urlParams.map(
@@ -258,6 +254,11 @@ export const make = (
         )
         pipeline.push(`HttpClientRequest.setUrlParams({ ${props.join(", ")} })`)
       }
+    }
+
+    if (operation.headersSchema) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "headers", operation.headersSchemaOptional)
+
       if (operation.headers.length > 0) {
         const props = operation.headers.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] ?? undefined`
@@ -266,7 +267,7 @@ export const make = (
       }
     }
 
-    const payloadVarName = "options.payload"
+    const payloadVarName = "options.body"
     if (operation.payloadFormData) {
       pipeline.push(`HttpClientRequest.bodyFormData(${payloadVarName} as any)`)
     } else if (operation.payload) {
@@ -301,22 +302,25 @@ export const make = (
 
   const operationToSseImpl = (_importName: string, operation: ParsedOperation) => {
     const args: Array<string> = [...operation.pathIds]
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions || operation.params || operation.payload) {
+    if (hasRequiredOptions(operation) || operation.queryParams || operation.headersSchema || operation.payload) {
       args.push("options")
     }
     const params = args.join(", ")
 
     const pipeline: Array<string> = []
 
-    if (operation.params) {
-      const paramsAccessor = resolveParamsAccessor(operation, "options", "params")
+    if (operation.queryParams) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "queryParams", operation.queryParamsOptional)
       if (operation.urlParams.length > 0) {
         const props = operation.urlParams.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] as any`
         )
         pipeline.push(`HttpClientRequest.setUrlParams({ ${props.join(", ")} })`)
       }
+    }
+
+    if (operation.headersSchema) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "headers", operation.headersSchemaOptional)
       if (operation.headers.length > 0) {
         const props = operation.headers.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] ?? undefined`
@@ -326,9 +330,9 @@ export const make = (
     }
 
     if (operation.payloadFormData) {
-      pipeline.push(`HttpClientRequest.bodyFormData(options.payload as any)`)
+      pipeline.push(`HttpClientRequest.bodyFormData(options.body as any)`)
     } else if (operation.payload) {
-      pipeline.push(`HttpClientRequest.bodyJsonUnsafe(options.payload)`)
+      pipeline.push(`HttpClientRequest.bodyJsonUnsafe(options.body)`)
     }
 
     pipeline.push(`sseRequest(${operation.sseSchema})`)
@@ -342,22 +346,25 @@ export const make = (
 
   const operationToBinaryImpl = (operation: ParsedOperation) => {
     const args: Array<string> = [...operation.pathIds]
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions || operation.params || operation.payload) {
+    if (hasRequiredOptions(operation) || operation.queryParams || operation.headersSchema || operation.payload) {
       args.push("options")
     }
     const params = args.join(", ")
 
     const pipeline: Array<string> = []
 
-    if (operation.params) {
-      const paramsAccessor = resolveParamsAccessor(operation, "options", "params")
+    if (operation.queryParams) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "queryParams", operation.queryParamsOptional)
       if (operation.urlParams.length > 0) {
         const props = operation.urlParams.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] as any`
         )
         pipeline.push(`HttpClientRequest.setUrlParams({ ${props.join(", ")} })`)
       }
+    }
+
+    if (operation.headersSchema) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "headers", operation.headersSchemaOptional)
       if (operation.headers.length > 0) {
         const props = operation.headers.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] ?? undefined`
@@ -367,9 +374,9 @@ export const make = (
     }
 
     if (operation.payloadFormData) {
-      pipeline.push(`HttpClientRequest.bodyFormData(options.payload as any)`)
+      pipeline.push(`HttpClientRequest.bodyFormData(options.body as any)`)
     } else if (operation.payload) {
-      pipeline.push(`HttpClientRequest.bodyJsonUnsafe(options.payload)`)
+      pipeline.push(`HttpClientRequest.bodyJsonUnsafe(options.body)`)
     }
 
     pipeline.push(`binaryRequest`)
@@ -420,6 +427,9 @@ export const layerTransformerSchema = Layer.sync(
 )
 
 export const makeTransformerTs = () => {
+  const tsTypeFormatter = (schemaName: string, optional: boolean): string =>
+    `${schemaName}${optional ? " | undefined" : ""}`
+
   const operationsToInterface = (
     _importName: string,
     name: string,
@@ -449,20 +459,10 @@ ${clientErrorSource(name)}`
       Utils.spreadElementsInto(operation.pathIds.map((id) => `${id}: string`), args)
     }
 
-    const options: Array<string> = []
-    if (operation.params) {
-      const key = `readonly params${operation.paramsOptional ? "?" : ""}`
-      const type = `${operation.params}${operation.paramsOptional ? " | undefined" : ""}`
-      options.push(`${key}: ${type}`)
-    }
-    if (operation.payload) {
-      options.push(`readonly payload: ${operation.payload}`)
-    }
+    const options = buildOptionsFields(operation, tsTypeFormatter)
     options.push("readonly config?: Config | undefined")
 
-    // If all options are optional, the argument itself should be optional
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions) {
+    if (hasRequiredOptions(operation)) {
       args.push(`options: { ${options.join("; ")} }`)
     } else {
       args.push(`options: { ${options.join("; ")} } | undefined`)
@@ -494,18 +494,9 @@ ${clientErrorSource(name)}`
       Utils.spreadElementsInto(operation.pathIds.map((id) => `${id}: string`), args)
     }
 
-    const options: Array<string> = []
-    if (operation.params) {
-      const key = `readonly params${operation.paramsOptional ? "?" : ""}`
-      const type = `${operation.params}${operation.paramsOptional ? " | undefined" : ""}`
-      options.push(`${key}: ${type}`)
-    }
-    if (operation.payload) {
-      options.push(`readonly payload: ${operation.payload}`)
-    }
+    const options = buildOptionsFields(operation, tsTypeFormatter)
 
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions) {
+    if (hasRequiredOptions(operation)) {
       args.push(`options: { ${options.join("; ")} }`)
     } else if (options.length > 0) {
       args.push(`options: { ${options.join("; ")} } | undefined`)
@@ -524,18 +515,9 @@ ${clientErrorSource(name)}`
       Utils.spreadElementsInto(operation.pathIds.map((id) => `${id}: string`), args)
     }
 
-    const options: Array<string> = []
-    if (operation.params) {
-      const key = `readonly params${operation.paramsOptional ? "?" : ""}`
-      const type = `${operation.params}${operation.paramsOptional ? " | undefined" : ""}`
-      options.push(`${key}: ${type}`)
-    }
-    if (operation.payload) {
-      options.push(`readonly payload: ${operation.payload}`)
-    }
+    const options = buildOptionsFields(operation, tsTypeFormatter)
 
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions) {
+    if (hasRequiredOptions(operation)) {
       args.push(`options: { ${options.join("; ")} }`)
     } else if (options.length > 0) {
       args.push(`options: { ${options.join("; ")} } | undefined`)
@@ -649,8 +631,8 @@ export const make = (
 
     const pipeline: Array<string> = []
 
-    if (operation.params) {
-      const paramsAccessor = resolveParamsAccessor(operation, "options", "params")
+    if (operation.queryParams) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "queryParams", operation.queryParamsOptional)
 
       if (operation.urlParams.length > 0) {
         const props = operation.urlParams.map(
@@ -658,6 +640,11 @@ export const make = (
         )
         pipeline.push(`HttpClientRequest.setUrlParams({ ${props.join(", ")} })`)
       }
+    }
+
+    if (operation.headersSchema) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "headers", operation.headersSchemaOptional)
+
       if (operation.headers.length > 0) {
         const props = operation.headers.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] ?? undefined`
@@ -666,7 +653,7 @@ export const make = (
       }
     }
 
-    const payloadAccessor = "options.payload"
+    const payloadAccessor = "options.body"
     if (operation.payloadFormData) {
       pipeline.push(`HttpClientRequest.bodyFormDataRecord(${payloadAccessor} as any)`)
     } else if (operation.payload) {
@@ -696,22 +683,25 @@ export const make = (
 
   const operationToSseImpl = (operation: ParsedOperation) => {
     const args: Array<string> = [...operation.pathIds]
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions || operation.params || operation.payload) {
+    if (hasRequiredOptions(operation) || operation.queryParams || operation.headersSchema || operation.payload) {
       args.push("options")
     }
     const params = args.join(", ")
 
     const pipeline: Array<string> = []
 
-    if (operation.params) {
-      const paramsAccessor = resolveParamsAccessor(operation, "options", "params")
+    if (operation.queryParams) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "queryParams", operation.queryParamsOptional)
       if (operation.urlParams.length > 0) {
         const props = operation.urlParams.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] as any`
         )
         pipeline.push(`HttpClientRequest.setUrlParams({ ${props.join(", ")} })`)
       }
+    }
+
+    if (operation.headersSchema) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "headers", operation.headersSchemaOptional)
       if (operation.headers.length > 0) {
         const props = operation.headers.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] ?? undefined`
@@ -721,9 +711,9 @@ export const make = (
     }
 
     if (operation.payloadFormData) {
-      pipeline.push(`HttpClientRequest.bodyFormDataRecord(options.payload as any)`)
+      pipeline.push(`HttpClientRequest.bodyFormDataRecord(options.body as any)`)
     } else if (operation.payload) {
-      pipeline.push(`HttpClientRequest.bodyJsonUnsafe(options.payload)`)
+      pipeline.push(`HttpClientRequest.bodyJsonUnsafe(options.body)`)
     }
 
     pipeline.push(`sseRequest`)
@@ -737,22 +727,25 @@ export const make = (
 
   const operationToBinaryImpl = (operation: ParsedOperation) => {
     const args: Array<string> = [...operation.pathIds]
-    const hasOptions = (operation.params && !operation.paramsOptional) || operation.payload
-    if (hasOptions || operation.params || operation.payload) {
+    if (hasRequiredOptions(operation) || operation.queryParams || operation.headersSchema || operation.payload) {
       args.push("options")
     }
     const params = args.join(", ")
 
     const pipeline: Array<string> = []
 
-    if (operation.params) {
-      const paramsAccessor = resolveParamsAccessor(operation, "options", "params")
+    if (operation.queryParams) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "queryParams", operation.queryParamsOptional)
       if (operation.urlParams.length > 0) {
         const props = operation.urlParams.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] as any`
         )
         pipeline.push(`HttpClientRequest.setUrlParams({ ${props.join(", ")} })`)
       }
+    }
+
+    if (operation.headersSchema) {
+      const paramsAccessor = resolveParamsAccessor(operation, "options", "headers", operation.headersSchemaOptional)
       if (operation.headers.length > 0) {
         const props = operation.headers.map(
           (param) => `"${param}": ${paramsAccessor}["${param}"] ?? undefined`
@@ -762,9 +755,9 @@ export const make = (
     }
 
     if (operation.payloadFormData) {
-      pipeline.push(`HttpClientRequest.bodyFormDataRecord(options.payload as any)`)
+      pipeline.push(`HttpClientRequest.bodyFormDataRecord(options.body as any)`)
     } else if (operation.payload) {
-      pipeline.push(`HttpClientRequest.bodyJsonUnsafe(options.payload)`)
+      pipeline.push(`HttpClientRequest.bodyJsonUnsafe(options.body)`)
     }
 
     pipeline.push(`binaryRequest`)
@@ -912,29 +905,31 @@ export const ${name}Error = <Tag extends string, E>(
   }) as any`
 
 const resolveConfigAccessor = (operation: ParsedOperation, rootKey: string, configKey: string): string => {
-  // If an operation payload is defined, then the root object must exist
   if (Predicate.isNotUndefined(operation.payload)) {
     return `${rootKey}.${configKey}`
   }
 
-  // If operation parameters are defined and non-optional, then the root object must exist
-  if (Predicate.isNotUndefined(operation.params) && !operation.paramsOptional) {
+  if (
+    (Predicate.isNotUndefined(operation.queryParams) && !operation.queryParamsOptional) ||
+    (Predicate.isNotUndefined(operation.headersSchema) && !operation.headersSchemaOptional)
+  ) {
     return `${rootKey}.${configKey}`
   }
 
-  // User-specified arguments are allowed but are not required, so the root object is optional
   return `${rootKey}?.${configKey}`
 }
 
-const resolveParamsAccessor = (operation: ParsedOperation, rootKey: string, paramsKey: string): string => {
-  // If an operation payload is not defined and parameters are optional, then the
-  // root object may or may not exist and parameters must be marked as optional
-  if (Predicate.isUndefined(operation.payload) && operation.paramsOptional) {
+const resolveParamsAccessor = (
+  operation: ParsedOperation,
+  rootKey: string,
+  paramsKey: string,
+  isOptional: boolean
+): string => {
+  if (Predicate.isUndefined(operation.payload) && !hasRequiredOptions(operation) && isOptional) {
     return `${rootKey}?.${paramsKey}?.`
   }
 
-  // If parameters are optional, they must be marked as optional
-  if (operation.paramsOptional) {
+  if (isOptional) {
     return `${rootKey}.${paramsKey}?.`
   }
 

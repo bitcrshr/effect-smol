@@ -5,8 +5,10 @@ export interface ParsedOperation {
   readonly id: string
   readonly method: OpenAPISpecMethodName
   readonly description: string | undefined
-  readonly params?: string
-  readonly paramsOptional: boolean
+  readonly queryParams?: string
+  readonly queryParamsOptional: boolean
+  readonly headersSchema?: string
+  readonly headersSchemaOptional: boolean
   readonly urlParams: ReadonlyArray<string>
   readonly headers: ReadonlyArray<string>
   readonly cookies: ReadonlyArray<string>
@@ -23,6 +25,11 @@ export interface ParsedOperation {
   readonly binaryResponse: boolean
 }
 
+export const hasRequiredOptions = (op: ParsedOperation): boolean =>
+  (!!op.queryParams && !op.queryParamsOptional) ||
+  (!!op.headersSchema && !op.headersSchemaOptional) ||
+  !!op.payload
+
 export const makeDeepMutable = (options: {
   readonly id: string
   readonly method: OpenAPISpecMethodName
@@ -38,6 +45,7 @@ export const makeDeepMutable = (options: {
   successSchemas: new Map(),
   errorSchemas: new Map(),
   voidSchemas: new Set(),
-  paramsOptional: true,
+  queryParamsOptional: true,
+  headersSchemaOptional: true,
   binaryResponse: false
 })

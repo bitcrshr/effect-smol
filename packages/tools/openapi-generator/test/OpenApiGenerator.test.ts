@@ -52,6 +52,32 @@ function assertRuntimeIncludes(spec: OpenAPISpec, includes: ReadonlyArray<string
   )
 }
 
+function assertTypeOnlyIncludes(spec: OpenAPISpec, includes: ReadonlyArray<string>) {
+  return Effect.gen(function*() {
+    const generator = yield* OpenApiGenerator.OpenApiGenerator
+
+    const result = yield* generator.generate(spec, {
+      name: "TestClient",
+      typeOnly: true
+    })
+
+    for (const expected of includes) {
+      assert.include(result, expected)
+    }
+  }).pipe(
+    Effect.provide(OpenApiGenerator.layerTransformerTs)
+  )
+}
+
+const makeSpec = (paths: any): OpenAPISpec => ({
+  openapi: "3.1.0",
+  info: { title: "Test API", version: "1.0.0" },
+  paths,
+  components: { schemas: {}, securitySchemes: {} },
+  security: [],
+  tags: []
+})
+
 describe("OpenApiGenerator", () => {
   describe("schema", () => {
     it.effect("get operation", () =>
@@ -289,6 +315,140 @@ export const TestClientError = <Tag extends string, E>(
           `sseRequest(StreamEvents200Sse)`
         ]
       ))
+
+    it.effect("query params only", () =>
+      assertRuntimeIncludes(
+        makeSpec({
+          "/users": {
+            get: {
+              operationId: "listUsers",
+              parameters: [
+                { name: "page", in: "query", schema: { type: "integer" }, required: false },
+                { name: "limit", in: "query", schema: { type: "integer" }, required: true }
+              ],
+              responses: {
+                200: {
+                  description: "Users",
+                  content: {
+                    "application/json": {
+                      schema: { type: "array", items: { type: "string" } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }),
+        [
+          `export const ListUsersQueryParams`,
+          `readonly queryParams: typeof ListUsersQueryParams.Encoded`,
+          `HttpClientRequest.setUrlParams({ "page": options.queryParams["page"] as any, "limit": options.queryParams["limit"] as any })`
+        ]
+      ))
+
+    it.effect("headers only", () =>
+      assertRuntimeIncludes(
+        makeSpec({
+          "/users": {
+            get: {
+              operationId: "listUsers",
+              parameters: [
+                { name: "X-Request-Id", in: "header", schema: { type: "string" }, required: true }
+              ],
+              responses: {
+                200: {
+                  description: "Users",
+                  content: {
+                    "application/json": {
+                      schema: { type: "array", items: { type: "string" } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }),
+        [
+          `export const ListUsersHeaders`,
+          `readonly headers: typeof ListUsersHeaders.Encoded`,
+          `HttpClientRequest.setHeaders({ "X-Request-Id": options.headers["X-Request-Id"] ?? undefined })`
+        ]
+      ))
+
+    it.effect("query params and headers", () =>
+      assertRuntimeIncludes(
+        makeSpec({
+          "/users": {
+            get: {
+              operationId: "listUsers",
+              parameters: [
+                { name: "page", in: "query", schema: { type: "integer" }, required: false },
+                { name: "X-Request-Id", in: "header", schema: { type: "string" }, required: true }
+              ],
+              responses: {
+                200: {
+                  description: "Users",
+                  content: {
+                    "application/json": {
+                      schema: { type: "array", items: { type: "string" } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }),
+        [
+          `export const ListUsersQueryParams`,
+          `export const ListUsersHeaders`,
+          `readonly queryParams`,
+          `readonly headers: typeof ListUsersHeaders.Encoded`,
+          `HttpClientRequest.setUrlParams`,
+          `HttpClientRequest.setHeaders`
+        ]
+      ))
+
+    it.effect("query params with body", () =>
+      assertRuntimeIncludes(
+        makeSpec({
+          "/users": {
+            post: {
+              operationId: "createUser",
+              parameters: [
+                { name: "dryRun", in: "query", schema: { type: "boolean" }, required: false }
+              ],
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: { name: { type: "string" } },
+                      required: ["name"]
+                    }
+                  }
+                }
+              },
+              responses: {
+                201: {
+                  description: "Created",
+                  content: {
+                    "application/json": {
+                      schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }),
+        [
+          `export const CreateUserQueryParams`,
+          `readonly queryParams?`,
+          `readonly body: typeof CreateUserRequestJson.Encoded`,
+          `HttpClientRequest.bodyJsonUnsafe(options.body)`
+        ]
+      ))
   })
 
   describe("type-only", () => {
@@ -487,6 +647,36 @@ export const TestClientError = <Tag extends string, E>(
     response,
     request: response.request,
   }) as any`
+      ))
+
+    it.effect("query params only", () =>
+      assertTypeOnlyIncludes(
+        makeSpec({
+          "/users": {
+            get: {
+              operationId: "listUsers",
+              parameters: [
+                { name: "page", in: "query", schema: { type: "integer" }, required: false },
+                { name: "limit", in: "query", schema: { type: "integer" }, required: true }
+              ],
+              responses: {
+                200: {
+                  description: "Users",
+                  content: {
+                    "application/json": {
+                      schema: { type: "array", items: { type: "string" } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }),
+        [
+          `export type ListUsersQueryParams`,
+          `readonly queryParams: ListUsersQueryParams`,
+          `HttpClientRequest.setUrlParams({ "page": options.queryParams["page"] as any, "limit": options.queryParams["limit"] as any })`
+        ]
       ))
   })
 })

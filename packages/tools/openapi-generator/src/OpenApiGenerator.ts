@@ -91,11 +91,23 @@ export const make = Effect.gen(function*() {
 
           const schemaId = Utils.identifier(operation.operationId ?? path)
 
-          const validParameters = operation.parameters?.filter((param) => {
-            return param.in !== "path" && param.in !== "cookie"
-          }) ?? []
+          const allParameters = operation.parameters ?? []
 
-          if (validParameters.length > 0) {
+          const queryParameters: Array<any> = []
+          const headerParameters: Array<any> = []
+
+          for (let parameter of allParameters) {
+            if ("$ref" in parameter) {
+              parameter = resolveRef(parameter.$ref as string)
+            }
+            if (parameter.in === "query") {
+              queryParameters.push(parameter)
+            } else if (parameter.in === "header") {
+              headerParameters.push(parameter)
+            }
+          }
+
+          if (queryParameters.length > 0) {
             const schema = {
               type: "object" as JsonSchema.Type,
               properties: {} as Record<string, any>,
@@ -103,22 +115,13 @@ export const make = Effect.gen(function*() {
               additionalProperties: false
             }
 
-            for (let parameter of validParameters) {
-              if ("$ref" in parameter) {
-                parameter = resolveRef(parameter.$ref as string)
-              }
-
-              if (parameter.in === "path") {
-                continue
-              }
-
+            for (const parameter of queryParameters) {
               const paramSchema = parameter.schema
               const added: Array<string> = []
               if ("properties" in paramSchema && Predicate.isObject(paramSchema.properties)) {
                 const required = "required" in paramSchema
                   ? paramSchema.required as Array<string>
                   : []
-
                 for (const [name, propSchema] of Object.entries(paramSchema.properties)) {
                   const adjustedName = `${parameter.name}[${name}]`
                   schema.properties[adjustedName] = propSchema
@@ -134,22 +137,54 @@ export const make = Effect.gen(function*() {
                 }
                 added.push(parameter.name)
               }
-
-              if (parameter.in === "query") {
-                Utils.spreadElementsInto(added, op.urlParams)
-              } else if (parameter.in === "header") {
-                Utils.spreadElementsInto(added, op.headers)
-              } else if (parameter.in === "cookie") {
-                Utils.spreadElementsInto(added, op.cookies)
-              }
+              Utils.spreadElementsInto(added, op.urlParams)
             }
 
-            op.params = generator.addSchema(
-              `${schemaId}Params`,
+            op.queryParams = generator.addSchema(
+              `${schemaId}QueryParams`,
               schema
             )
+            op.queryParamsOptional = !schema.required || schema.required.length === 0
+          }
 
-            op.paramsOptional = !schema.required || schema.required.length === 0
+          if (headerParameters.length > 0) {
+            const schema = {
+              type: "object" as JsonSchema.Type,
+              properties: {} as Record<string, any>,
+              required: [] as Array<string>,
+              additionalProperties: false
+            }
+
+            for (const parameter of headerParameters) {
+              const paramSchema = parameter.schema
+              const added: Array<string> = []
+              if ("properties" in paramSchema && Predicate.isObject(paramSchema.properties)) {
+                const required = "required" in paramSchema
+                  ? paramSchema.required as Array<string>
+                  : []
+                for (const [name, propSchema] of Object.entries(paramSchema.properties)) {
+                  const adjustedName = `${parameter.name}[${name}]`
+                  schema.properties[adjustedName] = propSchema
+                  if (required.includes(name)) {
+                    schema.required.push(adjustedName)
+                  }
+                  added.push(adjustedName)
+                }
+              } else {
+                schema.properties[parameter.name] = parameter.schema
+                if (parameter.required) {
+                  schema.required.push(parameter.name)
+                }
+                added.push(parameter.name)
+              }
+              Utils.spreadElementsInto(added, op.headers)
+            }
+
+            op.headersSchema = generator.addSchema(
+              `${schemaId}Headers`,
+              schema
+            )
+            op.headersSchemaOptional = !schema.required || schema.required.length === 0
           }
 
           if (Predicate.isNotUndefined(operation.requestBody?.content?.["application/json"]?.schema)) {
